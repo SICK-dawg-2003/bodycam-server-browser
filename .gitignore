@@ -1,0 +1,7 @@
+﻿*.dll
+steam_appid.txt
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.spec
