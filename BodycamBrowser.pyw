@@ -1,7 +1,9 @@
 ﻿import ctypes
+import json
 import os
 import re
 import sys
+import threading
 import time
 import webbrowser
 import tkinter as tk
@@ -11,6 +13,7 @@ APP_ID = 2406770
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 APPID_PATH = os.path.join(BASE_DIR, "steam_appid.txt")
 DLL_PATH = os.path.join(BASE_DIR, "steam_api64.dll")
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
 
 if not os.path.exists(APPID_PATH):
     with open(APPID_PATH, "w", encoding="utf-8") as f:
@@ -21,38 +24,18 @@ os.environ["SteamAppId"] = str(APP_ID)
 os.environ["SteamGameId"] = str(APP_ID)
 
 POP_NAMES = {
-    "hkg": "Hong Kong (Asia)",
-    "sgp": "Singapore (Asia)",
-    "twp": "Taipei (Asia)",
-    "seo": "Seoul (Asia)",
-    "tyo": "Tokyo (Asia)",
-    "osa": "Osaka (Asia)",
-    "maa": "Chennai (India)",
-    "bom": "Mumbai (India)",
-    "dxb": "Dubai (Middle East)",
-    "syd": "Sydney (Oceania)",
-    "gum": "Guam (Oceania)",
-    "lax": "Los Angeles (US West)",
-    "sea": "Seattle (US West)",
-    "sjc": "San Jose (US West)",
-    "ord": "Chicago (US Central)",
-    "dfw": "Dallas (US Central)",
-    "iad": "Virginia (US East)",
-    "atl": "Atlanta (US East)",
-    "gru": "Sao Paulo (South America)",
-    "lhr": "London (Europe)",
-    "fra": "Frankfurt (Europe)",
-    "ams": "Amsterdam (Europe)",
-    "par": "Paris (Europe)",
-    "mad": "Madrid (Europe)",
-    "vie": "Vienna (Europe)",
-    "waw": "Warsaw (Europe)",
-    "sto": "Stockholm (Europe)",
-    "hel": "Helsinki (Europe)",
-    "jnb": "Johannesburg (Africa)",
+    "hkg": "Hong Kong (Asia)", "sgp": "Singapore (Asia)", "twp": "Taipei (Asia)",
+    "seo": "Seoul (Asia)", "tyo": "Tokyo (Asia)", "osa": "Osaka (Asia)",
+    "maa": "Chennai (India)", "bom": "Mumbai (India)", "dxb": "Dubai (Middle East)",
+    "syd": "Sydney (Oceania)", "gum": "Guam (Oceania)", "lax": "Los Angeles (US West)",
+    "sea": "Seattle (US West)", "sjc": "San Jose (US West)", "ord": "Chicago (US Central)",
+    "dfw": "Dallas (US Central)", "iad": "Virginia (US East)", "atl": "Atlanta (US East)",
+    "gru": "Sao Paulo (South America)", "lhr": "London (Europe)", "fra": "Frankfurt (Europe)",
+    "ams": "Amsterdam (Europe)", "par": "Paris (Europe)", "mad": "Madrid (Europe)",
+    "vie": "Vienna (Europe)", "waw": "Warsaw (Europe)", "sto": "Stockholm (Europe)",
+    "hel": "Helsinki (Europe)", "jnb": "Johannesburg (Africa)",
 }
 
-# Origin country -> approximate RTT (ms) to Valve PoPs
 ORIGIN_PROFILES = {
     "Philippines (PH)": {
         "hkg": 25, "twp": 30, "sgp": 45, "seo": 55, "gum": 55, "tyo": 60, "osa": 65,
@@ -98,24 +81,20 @@ ORIGIN_PROFILES = {
 }
 
 COUNTRY_TO_PROFILE = {
-    "PH": "Philippines (PH)",
-    "SG": "Singapore (SG)",
-    "MY": "Singapore (SG)",
-    "ID": "Singapore (SG)",
-    "TH": "Singapore (SG)",
-    "VN": "Singapore (SG)",
-    "JP": "Japan (JP)",
-    "KR": "South Korea (KR)",
-    "AU": "Australia (AU)",
-    "NZ": "Australia (AU)",
-    "US": "US West (US-W)",
-    "CA": "Canada (CA)",
-    "GB": "Europe / UK (EU)",
-    "DE": "Europe / UK (EU)",
-    "FR": "Europe / UK (EU)",
-    "NL": "Europe / UK (EU)",
-    "BR": "Brazil (BR)",
+    "PH": "Philippines (PH)", "SG": "Singapore (SG)", "MY": "Singapore (SG)",
+    "ID": "Singapore (SG)", "TH": "Singapore (SG)", "VN": "Singapore (SG)",
+    "JP": "Japan (JP)", "KR": "South Korea (KR)", "AU": "Australia (AU)",
+    "NZ": "Australia (AU)", "US": "US West (US-W)", "CA": "Canada (CA)",
+    "GB": "Europe / UK (EU)", "DE": "Europe / UK (EU)", "FR": "Europe / UK (EU)",
+    "NL": "Europe / UK (EU)", "BR": "Brazil (BR)",
 }
+
+COMPETITIVE_KEYWORDS = ("versus", "wingman", "ranked", "competitive")
+
+
+def is_competitive_mode(mode_str: str) -> bool:
+    m = mode_str.strip().lower()
+    return any(kw in m for kw in COMPETITIVE_KEYWORDS)
 
 
 def parse_p2pping(p2pping: str, origin_name: str = "Philippines (PH)") -> tuple[str, int | None, str]:
@@ -126,9 +105,7 @@ def parse_p2pping(p2pping: str, origin_name: str = "Philippines (PH)") -> tuple[
     for part in p2pping.split(","):
         m = re.match(r"^([a-zA-Z]+)\d*=(\d+)", part.strip())
         if m:
-            pop = m.group(1).lower()
-            host_ms = int(m.group(2))
-            entries.append((host_ms, pop))
+            entries.append((int(m.group(2)), m.group(1).lower()))
 
     if not entries:
         return ("Unknown", None, "unknown")
@@ -147,13 +124,7 @@ def parse_p2pping(p2pping: str, origin_name: str = "Philippines (PH)") -> tuple[
     if best_est is None:
         best_est = best_host_ms + 190
 
-    if best_est <= 90:
-        tag = "green"
-    elif best_est <= 165:
-        tag = "yellow"
-    else:
-        tag = "red"
-
+    tag = "green" if best_est <= 100 else ("yellow" if best_est <= 165 else "red")
     return (f"{best_pop.upper()} — {pop_label}", best_est, tag)
 
 
@@ -167,6 +138,7 @@ class SteamMatchmakingClient:
         if not os.path.exists(dll_path):
             raise FileNotFoundError(f"Could not find '{dll_path}'.")
         self.lib = ctypes.CDLL(dll_path)
+        self.lock = threading.Lock()
         self._bind_functions()
         self._init_steam()
 
@@ -183,27 +155,19 @@ class SteamMatchmakingClient:
 
     def _init_steam(self):
         L = self.lib
+        err_buf = ctypes.create_string_buffer(1024)
         if hasattr(L, "SteamAPI_InitFlat"):
-            err_buf = ctypes.create_string_buffer(1024)
             L.SteamAPI_InitFlat.argtypes = [ctypes.c_char_p]
             L.SteamAPI_InitFlat.restype = ctypes.c_int
             res = L.SteamAPI_InitFlat(err_buf)
-            if res != 0:
-                msg = err_buf.value.decode("utf-8", errors="ignore") or f"Error code {res}"
-                raise RuntimeError(f"SteamAPI_InitFlat failed: {msg}")
-            return
-
-        if hasattr(L, "SteamInternal_SteamAPI_Init"):
-            err_buf = ctypes.create_string_buffer(1024)
+        elif hasattr(L, "SteamInternal_SteamAPI_Init"):
             L.SteamInternal_SteamAPI_Init.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
             L.SteamInternal_SteamAPI_Init.restype = ctypes.c_int
             res = L.SteamInternal_SteamAPI_Init(err_buf, None)
-            if res != 0:
-                msg = err_buf.value.decode("utf-8", errors="ignore") or f"Error code {res}"
-                raise RuntimeError(f"SteamInternal_SteamAPI_Init failed: {msg}")
-            return
-
-        raise RuntimeError("No supported SteamAPI init export found in steam_api64.dll.")
+        else:
+            raise RuntimeError("No supported SteamAPI init export found in steam_api64.dll.")
+        if res != 0:
+            raise RuntimeError(err_buf.value.decode("utf-8", errors="ignore") or f"Steam init error {res}")
 
     def _find_interface(self, fn, versions):
         h_user = self.lib.SteamAPI_GetHSteamUser()
@@ -218,7 +182,6 @@ class SteamMatchmakingClient:
         L.SteamAPI_Shutdown.restype = None
         L.SteamAPI_RunCallbacks.restype = None
         L.SteamAPI_GetHSteamUser.restype = ctypes.c_int32
-
         L.SteamInternal_FindOrCreateUserInterface.argtypes = [ctypes.c_int32, ctypes.c_char_p]
         L.SteamInternal_FindOrCreateUserInterface.restype = ctypes.c_void_p
 
@@ -229,9 +192,7 @@ class SteamMatchmakingClient:
         L.SteamAPI_ISteamUtils_GetIPCountry.argtypes = [ctypes.c_void_p]
         L.SteamAPI_ISteamUtils_GetIPCountry.restype = ctypes.c_char_p
         L.SteamAPI_ISteamUtils_IsAPICallCompleted.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-            ctypes.POINTER(ctypes.c_bool),
+            ctypes.c_void_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_bool),
         ]
         L.SteamAPI_ISteamUtils_IsAPICallCompleted.restype = ctypes.c_bool
 
@@ -241,120 +202,103 @@ class SteamMatchmakingClient:
         L.SteamAPI_ISteamFriends_RequestUserInformation.restype = ctypes.c_bool
 
         L.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_char_p,
-            ctypes.c_char_p,
-            ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int,
         ]
         L.SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter.argtypes = [ctypes.c_void_p, ctypes.c_int]
         L.SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter.argtypes = [ctypes.c_void_p, ctypes.c_int]
         L.SteamAPI_ISteamMatchmaking_RequestLobbyList.argtypes = [ctypes.c_void_p]
         L.SteamAPI_ISteamMatchmaking_RequestLobbyList.restype = ctypes.c_uint64
-
         L.SteamAPI_ISteamMatchmaking_RequestLobbyData.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_RequestLobbyData.restype = ctypes.c_bool
-
         L.SteamAPI_ISteamMatchmaking_GetLobbyByIndex.argtypes = [ctypes.c_void_p, ctypes.c_int]
         L.SteamAPI_ISteamMatchmaking_GetLobbyByIndex.restype = ctypes.c_uint64
-
         L.SteamAPI_ISteamMatchmaking_GetLobbyOwner.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_GetLobbyOwner.restype = ctypes.c_uint64
-
         L.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.restype = ctypes.c_int
-
         L.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit.restype = ctypes.c_int
-
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataCount.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataCount.restype = ctypes.c_int
-
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataByIndex.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_uint64,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
-            ctypes.c_char_p,
-            ctypes.c_int,
+            ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int,
+            ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int,
         ]
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataByIndex.restype = ctypes.c_bool
 
     def get_my_country(self) -> str:
-        if self.utils:
-            raw = self.lib.SteamAPI_ISteamUtils_GetIPCountry(self.utils)
-            if raw:
-                cc = raw.decode("utf-8", errors="ignore").strip().upper()
-                if len(cc) == 2:
-                    return cc
+        with self.lock:
+            if self.utils:
+                raw = self.lib.SteamAPI_ISteamUtils_GetIPCountry(self.utils)
+                if raw:
+                    cc = raw.decode("utf-8", errors="ignore").strip().upper()
+                    if len(cc) == 2:
+                        return cc
         return "PH"
 
-    def fetch_lobbies(self, only_active_matches: bool = True, max_results: int = 250, timeout_sec: float = 8.0) -> list[dict]:
-        # Server-side Steamworks filters (exact same filters Bodycam's server browser uses)
-        if only_active_matches:
-            # 0 = k_ELobbyComparisonEqual
-            self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(self.mm, b"InGame_s", b"1", 0)
-            self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(self.mm, b"LOCKED_LOBBY_b", b"false", 0)
+    def fetch_lobbies(self, only_active_matches: bool = True, max_results: int = 250, timeout_sec: float = 6.0) -> list[dict]:
+        with self.lock:
+            if only_active_matches:
+                self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(self.mm, b"InGame_s", b"1", 0)
+                self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(self.mm, b"LOCKED_LOBBY_b", b"false", 0)
+            self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter(self.mm, max_results)
+            self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter(self.mm, 3)
+            call_handle = self.lib.SteamAPI_ISteamMatchmaking_RequestLobbyList(self.mm)
 
-        self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter(self.mm, max_results)
-        self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter(self.mm, 3)  # Worldwide
-
-        call_handle = self.lib.SteamAPI_ISteamMatchmaking_RequestLobbyList(self.mm)
         if not call_handle:
             return []
 
         failed = ctypes.c_bool(False)
         deadline = time.time() + timeout_sec
-
         while time.time() < deadline:
-            self.lib.SteamAPI_RunCallbacks()
-            if self.utils and self.lib.SteamAPI_ISteamUtils_IsAPICallCompleted(
-                self.utils, call_handle, ctypes.byref(failed)
-            ):
+            with self.lock:
+                self.lib.SteamAPI_RunCallbacks()
+                done = self.utils and self.lib.SteamAPI_ISteamUtils_IsAPICallCompleted(
+                    self.utils, call_handle, ctypes.byref(failed)
+                )
+            if done:
                 break
-            time.sleep(0.05)
-
-        for _ in range(5):
-            self.lib.SteamAPI_RunCallbacks()
-            time.sleep(0.02)
+            time.sleep(0.04)
 
         lobby_ids = []
-        for idx in range(max_results):
-            lobby_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyByIndex(self.mm, idx)
-            if not lobby_id:
-                break
-            lobby_ids.append(lobby_id)
-            self.lib.SteamAPI_ISteamMatchmaking_RequestLobbyData(self.mm, lobby_id)
-            owner_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyOwner(self.mm, lobby_id)
-            if owner_id and self.friends:
-                self.lib.SteamAPI_ISteamFriends_RequestUserInformation(self.friends, owner_id, True)
+        with self.lock:
+            for idx in range(max_results):
+                lobby_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyByIndex(self.mm, idx)
+                if not lobby_id:
+                    break
+                lobby_ids.append(lobby_id)
+                self.lib.SteamAPI_ISteamMatchmaking_RequestLobbyData(self.mm, lobby_id)
+                owner_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyOwner(self.mm, lobby_id)
+                if owner_id and self.friends:
+                    self.lib.SteamAPI_ISteamFriends_RequestUserInformation(self.friends, owner_id, True)
 
-        for _ in range(20):
-            self.lib.SteamAPI_RunCallbacks()
+        for _ in range(12):
+            with self.lock:
+                self.lib.SteamAPI_RunCallbacks()
             time.sleep(0.03)
 
         lobbies = []
-        for lobby_id in lobby_ids:
-            meta = self._read_all_lobby_data(lobby_id)
-            members = self.lib.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(self.mm, lobby_id)
-            limit = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(self.mm, lobby_id)
-            owner_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyOwner(self.mm, lobby_id)
-            owner_name = ""
-            if owner_id and self.friends:
-                raw_name = self.lib.SteamAPI_ISteamFriends_GetFriendPersonaName(self.friends, owner_id)
-                if raw_name:
-                    owner_name = raw_name.decode("utf-8", errors="ignore").strip()
-                    if owner_name in ("[unknown]", ""):
-                        owner_name = ""
-
-            lobbies.append({
-                "lobby_id": lobby_id,
-                "owner_id": owner_id,
-                "owner_name": owner_name,
-                "members": members,
-                "limit": limit,
-                "meta": meta,
-            })
+        with self.lock:
+            for lobby_id in lobby_ids:
+                meta = self._read_all_lobby_data(lobby_id)
+                members = self.lib.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(self.mm, lobby_id)
+                limit = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(self.mm, lobby_id)
+                owner_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyOwner(self.mm, lobby_id)
+                owner_name = ""
+                if owner_id and self.friends:
+                    raw_name = self.lib.SteamAPI_ISteamFriends_GetFriendPersonaName(self.friends, owner_id)
+                    if raw_name:
+                        owner_name = raw_name.decode("utf-8", errors="ignore").strip()
+                        if owner_name in ("[unknown]", ""):
+                            owner_name = ""
+                lobbies.append({
+                    "lobby_id": lobby_id,
+                    "owner_id": owner_id,
+                    "owner_name": owner_name,
+                    "members": members,
+                    "limit": limit,
+                    "meta": meta,
+                })
         return lobbies
 
     def _read_all_lobby_data(self, lobby_id: int) -> dict[str, str]:
@@ -367,13 +311,12 @@ class SteamMatchmakingClient:
                 self.mm, lobby_id, i, key_buf, 256, val_buf, 8192
             )
             if ok:
-                k = key_buf.value.decode("utf-8", errors="ignore")
-                v = val_buf.value.decode("utf-8", errors="ignore")
-                data[k] = v
+                data[key_buf.value.decode("utf-8", errors="ignore")] = val_buf.value.decode("utf-8", errors="ignore")
         return data
 
     def shutdown(self):
-        self.lib.SteamAPI_Shutdown()
+        with self.lock:
+            self.lib.SteamAPI_Shutdown()
 
 
 class LobbyBrowserApp:
@@ -382,150 +325,116 @@ class LobbyBrowserApp:
         self.steam = steam
         self.my_country = self.steam.get_my_country()
         self.all_lobbies: list[dict] = []
+        self._is_fetching = False
+        self.prefs = self._load_prefs()
 
         self.root.title("Bodycam Server Browser")
-        self.root.geometry("1120x620")
+        self.root.geometry("1160x620")
         self.root.configure(bg="#141414")
 
         self._build_ui()
         self.refresh()
 
+    def _load_prefs(self) -> dict:
+        default_profile = COUNTRY_TO_PROFILE.get(self.my_country, "Philippines (PH)")
+        defaults = {
+            "only_active": True,
+            "only_low_ping": False,
+            "competitive": False,
+            "casual": False,
+            "ping_origin": default_profile,
+        }
+        try:
+            if os.path.exists(CONFIG_PATH):
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                if isinstance(saved, dict):
+                    defaults.update(saved)
+        except Exception:
+            pass
+        if defaults.get("ping_origin") not in ORIGIN_PROFILES:
+            defaults["ping_origin"] = default_profile
+        return defaults
+
+    def _save_prefs(self):
+        data = {
+            "only_active": bool(self.only_active_var.get()),
+            "only_low_ping": bool(self.only_close_var.get()),
+            "competitive": bool(self.comp_var.get()),
+            "casual": bool(self.casual_var.get()),
+            "ping_origin": str(self.origin_var.get()),
+        }
+        try:
+            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+        except Exception:
+            pass
+
+    def _on_filter_change(self):
+        self._save_prefs()
+        self._render_table()
+
+    def _on_active_toggle(self):
+        self._save_prefs()
+        self.refresh()
+
     def _build_ui(self):
         style = ttk.Style()
         style.theme_use("clam")
-        style.configure(
-            "Treeview",
-            background="#1e1e1e",
-            foreground="#e6e6e6",
-            fieldbackground="#1e1e1e",
-            rowheight=26,
-            font=("Consolas", 10),
-        )
-        style.configure(
-            "Treeview.Heading",
-            background="#2b1717",
-            foreground="#ff6b6b",
-            font=("Consolas", 10, "bold"),
-        )
+        style.configure("Treeview", background="#1e1e1e", foreground="#e6e6e6", fieldbackground="#1e1e1e", rowheight=26, font=("Consolas", 10))
+        style.configure("Treeview.Heading", background="#2b1717", foreground="#ff6b6b", font=("Consolas", 10, "bold"))
 
         top = tk.Frame(self.root, bg="#141414", pady=8, padx=10)
         top.pack(fill=tk.X)
 
-        tk.Button(
-            top,
-            text="↻ Refresh Servers",
-            command=self.refresh,
-            bg="#8b2626",
-            fg="white",
-            font=("Consolas", 10, "bold"),
-            relief=tk.FLAT,
-            padx=12,
-            pady=4,
-        ).pack(side=tk.LEFT)
-
-        self.only_active_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(
-            top,
-            text="Only Active Matches (Hide Idle Lobbies)",
-            variable=self.only_active_var,
-            command=self.refresh,
-            bg="#141414",
-            fg="#e6e6e6",
-            selectcolor="#2b2b2b",
-            activebackground="#141414",
-            activeforeground="white",
-            font=("Consolas", 10),
-        ).pack(side=tk.LEFT, padx=14)
-
-        self.only_close_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(
-            top,
-            text="Only Low-Ping (< 165ms)",
-            variable=self.only_close_var,
-            command=self._render_table,
-            bg="#141414",
-            fg="#e6e6e6",
-            selectcolor="#2b2b2b",
-            activebackground="#141414",
-            activeforeground="white",
-            font=("Consolas", 10),
-        ).pack(side=tk.LEFT, padx=10)
-
-        self.hide_full_var = tk.BooleanVar(value=True)
-        tk.Checkbutton(
-            top,
-            text="Hide Full",
-            variable=self.hide_full_var,
-            command=self._render_table,
-            bg="#141414",
-            fg="#e6e6e6",
-            selectcolor="#2b2b2b",
-            activebackground="#141414",
-            activeforeground="white",
-            font=("Consolas", 10),
-        ).pack(side=tk.LEFT, padx=10)
-        self.only_versus_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(
-            top,
-            text="Versus",
-            variable=self.only_versus_var,
-            command=self._render_table,
-            bg="#141414",
-            fg="#66d9ff",
-            selectcolor="#2b2b2b",
-            activebackground="#141414",
-            activeforeground="white",
-            font=("Consolas", 10, "bold"),
-        ).pack(side=tk.LEFT, padx=6)
-
-        self.only_wingman_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(
-            top,
-            text="Wingman",
-            variable=self.only_wingman_var,
-            command=self._render_table,
-            bg="#141414",
-            fg="#66d9ff",
-            selectcolor="#2b2b2b",
-            activebackground="#141414",
-            activeforeground="white",
-            font=("Consolas", 10, "bold"),
-        ).pack(side=tk.LEFT, padx=6)
-
-        tk.Label(top, text="Ping From:", bg="#141414", fg="#aaaaaa", font=("Consolas", 10)).pack(side=tk.LEFT, padx=(12, 4))
-        default_profile = COUNTRY_TO_PROFILE.get(self.my_country, "Philippines (PH)")
-        self.origin_var = tk.StringVar(value=default_profile)
-        origin_box = ttk.Combobox(
-            top,
-            textvariable=self.origin_var,
-            values=list(ORIGIN_PROFILES.keys()),
-            state="readonly",
-            width=18,
-            font=("Consolas", 9),
+        self.refresh_btn = tk.Button(
+            top, text="↻ Refresh", command=self.refresh,
+            bg="#8b2626", fg="white", font=("Consolas", 10, "bold"), relief=tk.FLAT, padx=10, pady=4,
         )
-        origin_box.pack(side=tk.LEFT, padx=(0, 6))
-        origin_box.bind("<<ComboboxSelected>>", lambda *_: self._render_table())
+        self.refresh_btn.pack(side=tk.LEFT)
 
-        tk.Label(top, text="Search:", bg="#141414", fg="#aaaaaa", font=("Consolas", 10)).pack(side=tk.LEFT, padx=(8, 4))
+        self.only_active_var = tk.BooleanVar(value=self.prefs["only_active"])
+        tk.Checkbutton(
+            top, text="Active Matches", variable=self.only_active_var, command=self._on_active_toggle,
+            bg="#141414", fg="#e6e6e6", selectcolor="#2b2b2b", activebackground="#141414", activeforeground="white", font=("Consolas", 10),
+        ).pack(side=tk.LEFT, padx=8)
+
+        self.only_close_var = tk.BooleanVar(value=self.prefs["only_low_ping"])
+        tk.Checkbutton(
+            top, text="Low-Ping (< 100ms)", variable=self.only_close_var, command=self._on_filter_change,
+            bg="#141414", fg="#e6e6e6", selectcolor="#2b2b2b", activebackground="#141414", activeforeground="white", font=("Consolas", 10),
+        ).pack(side=tk.LEFT, padx=6)
+
+        self.comp_var = tk.BooleanVar(value=self.prefs["competitive"])
+        tk.Checkbutton(
+            top, text="Competitive", variable=self.comp_var, command=self._on_filter_change,
+            bg="#141414", fg="#ff8566", selectcolor="#2b2b2b", activebackground="#141414", activeforeground="white", font=("Consolas", 10, "bold"),
+        ).pack(side=tk.LEFT, padx=6)
+
+        self.casual_var = tk.BooleanVar(value=self.prefs["casual"])
+        tk.Checkbutton(
+            top, text="Casual", variable=self.casual_var, command=self._on_filter_change,
+            bg="#141414", fg="#66d9ff", selectcolor="#2b2b2b", activebackground="#141414", activeforeground="white", font=("Consolas", 10, "bold"),
+        ).pack(side=tk.LEFT, padx=6)
+
+        tk.Label(top, text="Ping From:", bg="#141414", fg="#aaaaaa", font=("Consolas", 10)).pack(side=tk.LEFT, padx=(8, 4))
+        self.origin_var = tk.StringVar(value=self.prefs["ping_origin"])
+        origin_box = ttk.Combobox(top, textvariable=self.origin_var, values=list(ORIGIN_PROFILES.keys()), state="readonly", width=17, font=("Consolas", 9))
+        origin_box.pack(side=tk.LEFT, padx=(0, 6))
+        origin_box.bind("<<ComboboxSelected>>", lambda *_: self._on_filter_change())
+
+        tk.Label(top, text="Search:", bg="#141414", fg="#aaaaaa", font=("Consolas", 10)).pack(side=tk.LEFT, padx=(6, 4))
         self.search_var = tk.StringVar()
         self.search_var.trace_add("write", lambda *_: self._render_table())
-        tk.Entry(
-            top,
-            textvariable=self.search_var,
-            bg="#262626",
-            fg="white",
-            insertbackground="white",
-            relief=tk.FLAT,
-            width=16,
-            font=("Consolas", 10),
-        ).pack(side=tk.LEFT)
+        tk.Entry(top, textvariable=self.search_var, bg="#262626", fg="white", insertbackground="white", relief=tk.FLAT, width=14, font=("Consolas", 10)).pack(side=tk.LEFT)
 
         self.status_lbl = tk.Label(top, text="Ready", bg="#141414", fg="#aaaaaa", font=("Consolas", 10))
         self.status_lbl.pack(side=tk.RIGHT)
 
-        cols = ("server", "players", "mode", "map", "bot", "ping", "region")
+        cols = ("server", "slots", "players", "mode", "map", "bot", "ping", "region")
         self.tree = ttk.Treeview(self.root, columns=cols, show="headings", selectmode="browse")
         self.tree.heading("server", text="SERVERS")
+        self.tree.heading("slots", text="MAX SLOTS")
         self.tree.heading("players", text="PLAYERS")
         self.tree.heading("mode", text="GAME MODE")
         self.tree.heading("map", text="MAP")
@@ -533,13 +442,14 @@ class LobbyBrowserApp:
         self.tree.heading("ping", text="EST. PING")
         self.tree.heading("region", text="HOST REGION")
 
-        self.tree.column("server", width=220)
-        self.tree.column("players", width=80, anchor=tk.CENTER)
-        self.tree.column("mode", width=155)
-        self.tree.column("map", width=145)
-        self.tree.column("bot", width=65, anchor=tk.CENTER)
-        self.tree.column("ping", width=95, anchor=tk.CENTER)
-        self.tree.column("region", width=230)
+        self.tree.column("server", width=215)
+        self.tree.column("slots", width=80, anchor=tk.CENTER)
+        self.tree.column("players", width=75, anchor=tk.CENTER)
+        self.tree.column("mode", width=150)
+        self.tree.column("map", width=140)
+        self.tree.column("bot", width=60, anchor=tk.CENTER)
+        self.tree.column("ping", width=90, anchor=tk.CENTER)
+        self.tree.column("region", width=225)
 
         self.tree.tag_configure("green", foreground="#22e038")
         self.tree.tag_configure("yellow", foreground="#f5b82e")
@@ -552,25 +462,36 @@ class LobbyBrowserApp:
 
         footer = tk.Label(
             self.root,
-            text="Matches Bodycam's active server list + real host region & ping. Double-click to join via Steam.",
-            bg="#141414",
-            fg="#888888",
-            font=("Consolas", 9),
-            pady=4,
+            text="Double-click a server to join via Steam. Competitive = Versus / Wingman | Casual = Deathmatch, GunGame, HardPoint, Zombie, etc.",
+            bg="#141414", fg="#888888", font=("Consolas", 9), pady=4,
         )
         footer.pack(fill=tk.X)
 
     def refresh(self):
+        if self._is_fetching:
+            return
+        self._is_fetching = True
+        self.refresh_btn.config(state=tk.DISABLED)
         self.status_lbl.config(text="Querying Active Servers...")
-        self.root.update_idletasks()
-        try:
-            self.all_lobbies = self.steam.fetch_lobbies(
-                only_active_matches=self.only_active_var.get(),
-                max_results=250,
-            )
-            self._render_table()
-        except Exception as exc:
-            self.status_lbl.config(text=f"Error: {exc}")
+        only_active = self.only_active_var.get()
+
+        def worker():
+            try:
+                lobbies = self.steam.fetch_lobbies(only_active_matches=only_active, max_results=250)
+                self.root.after(0, lambda: self._on_fetch_done(lobbies, None))
+            except Exception as exc:
+                self.root.after(0, lambda: self._on_fetch_done([], str(exc)))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_fetch_done(self, lobbies: list[dict], err: str | None):
+        self._is_fetching = False
+        self.refresh_btn.config(state=tk.NORMAL)
+        if err:
+            self.status_lbl.config(text=f"Error: {err}")
+            return
+        self.all_lobbies = lobbies
+        self._render_table()
 
     def _pick_meta(self, meta: dict, *candidates: str, default: str = "-") -> str:
         lower_map = {k.lower(): v for k, v in meta.items()}
@@ -585,6 +506,8 @@ class LobbyBrowserApp:
             self.tree.delete(item)
 
         query = self.search_var.get().strip().lower()
+        want_comp = self.comp_var.get()
+        want_casual = self.casual_var.get()
         shown = 0
         enriched = []
 
@@ -592,44 +515,50 @@ class LobbyBrowserApp:
             meta = lobby["meta"]
             lower_meta = {k.lower(): v for k, v in meta.items()}
 
-            # Exclude our own lobby / session
             owning_id = str(lower_meta.get("owningid", ""))
             if self.steam.my_steam_id and (
                 lobby["owner_id"] == self.steam.my_steam_id or owning_id == str(self.steam.my_steam_id)
             ):
                 continue
 
-            # Extra safety filter if InGame_s wasn't filtered server-side
             if self.only_active_var.get() and lower_meta.get("ingame_s") != "1":
-                continue
-
-            members = lobby["members"]
-            limit = lobby["limit"]
-            if self.hide_full_var.get() and limit > 0 and members >= limit:
                 continue
 
             name = lower_meta.get("owningname_s") or lower_meta.get("owningname") or lobby["owner_name"] or f"Lobby {lobby['lobby_id']}"
             mode = self._pick_meta(meta, "GameMode_s", "GameMode", "GAMEMODE", default="-")
 
-            want_versus = self.only_versus_var.get()
-            want_wingman = self.only_wingman_var.get()
-            if want_versus or want_wingman:
-                m_low = mode.lower()
-                match_mode = (want_versus and "versus" in m_low) or (want_wingman and "wingman" in m_low)
-                if not match_mode:
+            if want_comp or want_casual:
+                comp = is_competitive_mode(mode)
+                if not ((want_comp and comp) or (want_casual and not comp)):
                     continue
-            map_name = self._pick_meta(meta, "Map_s", "MapName_s", "MapName", "Map", "MAPNAME", default="-")
 
-            raw_bot = self._pick_meta(meta, "Bots_s", "Bot_s", "Bot", "Bots", default="-").lower()
-            if raw_bot in ("true", "1", "on", "yes"):
-                bot = "On"
-            elif raw_bot in ("false", "0", "off", "no"):
-                bot = "Off"
+            try:
+                pub_max = int(lower_meta.get("numpubconn", 0))
+            except ValueError:
+                pub_max = 0
+            limit = lobby["limit"] if lobby["limit"] > 0 else pub_max
+            slots_str = str(limit) if limit > 0 else "-"
+
+            live_members = lobby.get("members", 0)
+            custom_players = None
+            for k in ("players_i", "playercount_i", "currentplayers_i", "players_s", "playercount_s"):
+                if k in lower_meta and str(lower_meta[k]).isdigit():
+                    custom_players = int(lower_meta[k])
+                    break
+
+            if custom_players is not None and custom_players > 0:
+                players_str = str(custom_players)
+            elif live_members > 0:
+                players_str = str(live_members)
             else:
-                bot = "-"
+                players_str = "N/A"
+
+            map_name = self._pick_meta(meta, "Map_s", "MapName_s", "MapName", "Map", "MAPNAME", default="-")
+            raw_bot = self._pick_meta(meta, "Bots_s", "Bot_s", "Bot", "Bots", default="-").lower()
+            bot = "On" if raw_bot in ("true", "1", "on", "yes") else ("Off" if raw_bot in ("false", "0", "off", "no") else "-")
 
             region_label, est_ping, tag = parse_p2pping(lower_meta.get("p2pping", ""), self.origin_var.get())
-            if self.only_close_var.get() and tag not in ("green", "yellow"):
+            if self.only_close_var.get() and (est_ping is None or est_ping > 100):
                 continue
 
             if query and not (
@@ -638,16 +567,14 @@ class LobbyBrowserApp:
                 continue
 
             ping_str = f"~{est_ping} ms" if est_ping is not None else "?"
-            players_str = f"{members}/{limit}" if limit > 0 else str(members)
             sort_ping = est_ping if est_ping is not None else 9999
-
-            enriched.append((sort_ping, name, players_str, mode, map_name, bot, ping_str, region_label, tag, str(lobby["lobby_id"])))
+            enriched.append((sort_ping, name, slots_str, players_str, mode, map_name, bot, ping_str, region_label, tag, str(lobby["lobby_id"])))
 
         enriched.sort(key=lambda r: (r[0], r[1].lower()))
 
         for row in enriched:
-            _, name, players_str, mode, map_name, bot, ping_str, region_label, tag, lid = row
-            self.tree.insert("", tk.END, iid=lid, values=(name, players_str, mode, map_name, bot, ping_str, region_label), tags=(tag,))
+            _, name, slots_str, players_str, mode, map_name, bot, ping_str, region_label, tag, lid = row
+            self.tree.insert("", tk.END, iid=lid, values=(name, slots_str, players_str, mode, map_name, bot, ping_str, region_label), tags=(tag,))
             shown += 1
 
         self.status_lbl.config(text=f"SERVERS ({shown})")
@@ -694,6 +621,4 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
 
