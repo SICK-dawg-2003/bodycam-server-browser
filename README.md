@@ -3,7 +3,7 @@
 A lightweight, external Steamworks lobby browser for **Bodycam** (App ID `2406770`) that displays active P2P matches along with **estimated ping (ms)** and **host region**—without injecting DLLs, modifying game files, or interacting with Easy Anti-Cheat (EAC).
 
 ## Features
-- **100% EAC-Safe (Zero-Tamper):** Runs as a standalone desktop process communicating solely with your local Steam client via Steamworks IPC (`ISteamMatchmaking`, `ISteamFriends`, `ISteamUtils`). Never touches `Bodycam-Win64-Shipping.exe`.
+- **=Runs as a standalone desktop process communicating solely with your local Steam client via Steamworks IPC (`ISteamMatchmaking`, `ISteamFriends`, `ISteamUtils`). Never touches `Bodycam-Win64-Shipping.exe`.
 - **Active Matches Only:** Filters out idle Shooting Range lobbies (`InGame_s == 1`) to mirror the official in-game server list.
 - **Host Region & Real-Time Ping Estimation:** Parses Valve Steam Datagram Relay (`P2PPING`) telemetry to identify the host's nearest Valve PoP (`HKG`, `SGP`, `TYO`, `LAX`, `IAD`, `FRA`, etc.) and color-codes rows by latency (`Green <= 90ms`, `Yellow <= 165ms`, `Red > 165ms`).
 - **Selectable Ping Origin:** Switch the **Ping From** dropdown to preview latency from different regions (Philippines, Singapore, Japan, South Korea, Australia, US West/East, Canada, Europe/UK, Brazil).
