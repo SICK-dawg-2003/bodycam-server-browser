@@ -1,4 +1,4 @@
-﻿# Bodycam Server Browser (Zero-Tamper)
+﻿# Bodycam Server Browser
 
 A lightweight, external Steamworks lobby browser for **Bodycam** (App ID `2406770`) that displays active P2P matches along with **estimated ping (ms)** and **host region**—without injecting DLLs, modifying game files, or interacting with Easy Anti-Cheat (EAC).
 
