@@ -36,6 +36,23 @@ POP_NAMES = {
     "hel": "Helsinki (Europe)", "jnb": "Johannesburg (Africa)",
 }
 
+MAP_NAMES = {
+    "tranche": "Trench",
+    "trench": "Trench",
+    "map_trench": "Trench",
+    "level_trench": "Trench",
+    "trenches": "Trench",
+    "thebackrooms": "The Backrooms",
+    "backrooms": "The Backrooms",
+    "russianbuilding": "Russian Building",
+    "oilrig": "Oil Rig",
+    "tumblewood": "Tumblewood",
+    "abandonedhospital": "Abandoned Hospital",
+    "hospital": "Abandoned Hospital",
+    "wornhouse": "Worn House",
+    "rome": "Rome",
+}
+
 ORIGIN_PROFILES = {
     "Philippines (PH)": {
         "hkg": 25, "twp": 30, "sgp": 45, "seo": 55, "gum": 55, "tyo": 60, "osa": 65,
@@ -97,6 +114,18 @@ def is_competitive_mode(mode_str: str) -> bool:
     return any(kw in m for kw in COMPETITIVE_KEYWORDS)
 
 
+def format_map_name(raw_map: str) -> str:
+    if not raw_map or raw_map == "-":
+        return "-"
+    cleaned = raw_map.strip()
+    key = re.sub(r"[^a-z0-9_]", "", cleaned.lower())
+    if key in MAP_NAMES:
+        return MAP_NAMES[key]
+    if "tranche" in key or "trench" in key:
+        return "Trench"
+    return cleaned
+
+
 def parse_p2pping(p2pping: str, origin_name: str = "Philippines (PH)") -> tuple[str, int | None, str]:
     if not p2pping:
         return ("Unknown", None, "unknown")
@@ -125,7 +154,7 @@ def parse_p2pping(p2pping: str, origin_name: str = "Philippines (PH)") -> tuple[
         best_est = best_host_ms + 190
 
     tag = "green" if best_est <= 100 else ("yellow" if best_est <= 165 else "red")
-    return (f"{best_pop.upper()} — {pop_label}", best_est, tag)
+    return (pop_label, best_est, tag)
 
 
 class SteamMatchmakingClient:
@@ -214,10 +243,6 @@ class SteamMatchmakingClient:
         L.SteamAPI_ISteamMatchmaking_GetLobbyByIndex.restype = ctypes.c_uint64
         L.SteamAPI_ISteamMatchmaking_GetLobbyOwner.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_GetLobbyOwner.restype = ctypes.c_uint64
-        L.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-        L.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers.restype = ctypes.c_int
-        L.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
-        L.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit.restype = ctypes.c_int
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataCount.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataCount.restype = ctypes.c_int
         L.SteamAPI_ISteamMatchmaking_GetLobbyDataByIndex.argtypes = [
@@ -240,7 +265,6 @@ class SteamMatchmakingClient:
         with self.lock:
             if only_active_matches:
                 self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(self.mm, b"InGame_s", b"1", 0)
-                self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListStringFilter(self.mm, b"LOCKED_LOBBY_b", b"false", 0)
             self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListResultCountFilter(self.mm, max_results)
             self.lib.SteamAPI_ISteamMatchmaking_AddRequestLobbyListDistanceFilter(self.mm, 3)
             call_handle = self.lib.SteamAPI_ISteamMatchmaking_RequestLobbyList(self.mm)
@@ -281,8 +305,6 @@ class SteamMatchmakingClient:
         with self.lock:
             for lobby_id in lobby_ids:
                 meta = self._read_all_lobby_data(lobby_id)
-                members = self.lib.SteamAPI_ISteamMatchmaking_GetNumLobbyMembers(self.mm, lobby_id)
-                limit = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyMemberLimit(self.mm, lobby_id)
                 owner_id = self.lib.SteamAPI_ISteamMatchmaking_GetLobbyOwner(self.mm, lobby_id)
                 owner_name = ""
                 if owner_id and self.friends:
@@ -295,8 +317,6 @@ class SteamMatchmakingClient:
                     "lobby_id": lobby_id,
                     "owner_id": owner_id,
                     "owner_name": owner_name,
-                    "members": members,
-                    "limit": limit,
                     "meta": meta,
                 })
         return lobbies
@@ -329,7 +349,7 @@ class LobbyBrowserApp:
         self.prefs = self._load_prefs()
 
         self.root.title("Bodycam Server Browser")
-        self.root.geometry("1160x620")
+        self.root.geometry("1100x620")
         self.root.configure(bg="#141414")
 
         self._build_ui()
@@ -419,7 +439,7 @@ class LobbyBrowserApp:
 
         tk.Label(top, text="Ping From:", bg="#141414", fg="#aaaaaa", font=("Consolas", 10)).pack(side=tk.LEFT, padx=(8, 4))
         self.origin_var = tk.StringVar(value=self.prefs["ping_origin"])
-        origin_box = ttk.Combobox(top, textvariable=self.origin_var, values=list(ORIGIN_PROFILES.keys()), state="readonly", width=17, font=("Consolas", 9))
+        origin_box = ttk.Combobox(top, textvariable=self.origin_var, values=list(ORIGIN_PROFILES.keys()), state="readonly", width=16, font=("Consolas", 9))
         origin_box.pack(side=tk.LEFT, padx=(0, 6))
         origin_box.bind("<<ComboboxSelected>>", lambda *_: self._on_filter_change())
 
@@ -431,24 +451,22 @@ class LobbyBrowserApp:
         self.status_lbl = tk.Label(top, text="Ready", bg="#141414", fg="#aaaaaa", font=("Consolas", 10))
         self.status_lbl.pack(side=tk.RIGHT)
 
-        cols = ("server", "slots", "players", "mode", "map", "bot", "ping", "region")
+        cols = ("server", "access", "mode", "map", "bot", "ping", "region")
         self.tree = ttk.Treeview(self.root, columns=cols, show="headings", selectmode="browse")
         self.tree.heading("server", text="SERVERS")
-        self.tree.heading("slots", text="MAX SLOTS")
-        self.tree.heading("players", text="PLAYERS")
+        self.tree.heading("access", text="ACCESS")
         self.tree.heading("mode", text="GAME MODE")
         self.tree.heading("map", text="MAP")
         self.tree.heading("bot", text="BOT")
         self.tree.heading("ping", text="EST. PING")
         self.tree.heading("region", text="HOST REGION")
 
-        self.tree.column("server", width=215)
-        self.tree.column("slots", width=80, anchor=tk.CENTER)
-        self.tree.column("players", width=75, anchor=tk.CENTER)
-        self.tree.column("mode", width=150)
-        self.tree.column("map", width=140)
-        self.tree.column("bot", width=60, anchor=tk.CENTER)
-        self.tree.column("ping", width=90, anchor=tk.CENTER)
+        self.tree.column("server", width=230)
+        self.tree.column("access", width=85, anchor=tk.CENTER)
+        self.tree.column("mode", width=160)
+        self.tree.column("map", width=160)
+        self.tree.column("bot", width=65, anchor=tk.CENTER)
+        self.tree.column("ping", width=95, anchor=tk.CENTER)
         self.tree.column("region", width=225)
 
         self.tree.tag_configure("green", foreground="#22e038")
@@ -462,7 +480,7 @@ class LobbyBrowserApp:
 
         footer = tk.Label(
             self.root,
-            text="Double-click a server to join via Steam. Competitive = Versus / Wingman | Casual = Deathmatch, GunGame, HardPoint, Zombie, etc.",
+            text="Double-click a server to join via Steam | Right-click a row to inspect raw lobby metadata | ACCESS shows Public vs. Private lobbies.",
             bg="#141414", fg="#888888", font=("Consolas", 9), pady=4,
         )
         footer.pack(fill=tk.X)
@@ -490,6 +508,7 @@ class LobbyBrowserApp:
         if err:
             self.status_lbl.config(text=f"Error: {err}")
             return
+
         self.all_lobbies = lobbies
         self._render_table()
 
@@ -502,6 +521,7 @@ class LobbyBrowserApp:
         return default
 
     def _render_table(self):
+        selected = self.tree.selection()
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -514,6 +534,7 @@ class LobbyBrowserApp:
         for lobby in self.all_lobbies:
             meta = lobby["meta"]
             lower_meta = {k.lower(): v for k, v in meta.items()}
+            lid_str = str(lobby["lobby_id"])
 
             owning_id = str(lower_meta.get("owningid", ""))
             if self.steam.my_steam_id and (
@@ -524,7 +545,7 @@ class LobbyBrowserApp:
             if self.only_active_var.get() and lower_meta.get("ingame_s") != "1":
                 continue
 
-            name = lower_meta.get("owningname_s") or lower_meta.get("owningname") or lobby["owner_name"] or f"Lobby {lobby['lobby_id']}"
+            name = lower_meta.get("owningname_s") or lower_meta.get("owningname") or lobby["owner_name"] or f"Lobby {lid_str}"
             mode = self._pick_meta(meta, "GameMode_s", "GameMode", "GAMEMODE", default="-")
 
             if want_comp or want_casual:
@@ -532,28 +553,14 @@ class LobbyBrowserApp:
                 if not ((want_comp and comp) or (want_casual and not comp)):
                     continue
 
-            try:
-                pub_max = int(lower_meta.get("numpubconn", 0))
-            except ValueError:
-                pub_max = 0
-            limit = lobby["limit"] if lobby["limit"] > 0 else pub_max
-            slots_str = str(limit) if limit > 0 else "-"
+            access_val = str(lower_meta.get("access_s", "false")).strip().lower()
+            locked_val = str(lower_meta.get("locked_lobby_b", "false")).strip().lower()
+            is_private = access_val in ("true", "1", "private") or locked_val in ("true", "1")
+            access_str = "Private" if is_private else "Public"
 
-            live_members = lobby.get("members", 0)
-            custom_players = None
-            for k in ("players_i", "playercount_i", "currentplayers_i", "players_s", "playercount_s"):
-                if k in lower_meta and str(lower_meta[k]).isdigit():
-                    custom_players = int(lower_meta[k])
-                    break
+            raw_map = self._pick_meta(meta, "Map_s", "MapName_s", "MapName", "Map", "MAPNAME", default="-")
+            map_name = format_map_name(raw_map)
 
-            if custom_players is not None and custom_players > 0:
-                players_str = str(custom_players)
-            elif live_members > 0:
-                players_str = str(live_members)
-            else:
-                players_str = "N/A"
-
-            map_name = self._pick_meta(meta, "Map_s", "MapName_s", "MapName", "Map", "MAPNAME", default="-")
             raw_bot = self._pick_meta(meta, "Bots_s", "Bot_s", "Bot", "Bots", default="-").lower()
             bot = "On" if raw_bot in ("true", "1", "on", "yes") else ("Off" if raw_bot in ("false", "0", "off", "no") else "-")
 
@@ -562,20 +569,27 @@ class LobbyBrowserApp:
                 continue
 
             if query and not (
-                query in name.lower() or query in mode.lower() or query in map_name.lower() or query in region_label.lower()
+                query in name.lower()
+                or query in access_str.lower()
+                or query in mode.lower()
+                or query in map_name.lower()
+                or query in region_label.lower()
             ):
                 continue
 
             ping_str = f"~{est_ping} ms" if est_ping is not None else "?"
             sort_ping = est_ping if est_ping is not None else 9999
-            enriched.append((sort_ping, name, slots_str, players_str, mode, map_name, bot, ping_str, region_label, tag, str(lobby["lobby_id"])))
+            enriched.append((sort_ping, name, access_str, mode, map_name, bot, ping_str, region_label, tag, lid_str))
 
         enriched.sort(key=lambda r: (r[0], r[1].lower()))
 
         for row in enriched:
-            _, name, slots_str, players_str, mode, map_name, bot, ping_str, region_label, tag, lid = row
-            self.tree.insert("", tk.END, iid=lid, values=(name, slots_str, players_str, mode, map_name, bot, ping_str, region_label), tags=(tag,))
+            _, name, access_str, mode, map_name, bot, ping_str, region_label, tag, lid = row
+            self.tree.insert("", tk.END, iid=lid, values=(name, access_str, mode, map_name, bot, ping_str, region_label), tags=(tag,))
             shown += 1
+
+        if selected and self.tree.exists(selected[0]):
+            self.tree.selection_set(selected[0])
 
         self.status_lbl.config(text=f"SERVERS ({shown})")
 
@@ -592,6 +606,7 @@ class LobbyBrowserApp:
         row_id = self.tree.identify_row(event.y)
         if not row_id:
             return
+        self.tree.selection_set(row_id)
         for lobby in self.all_lobbies:
             if str(lobby["lobby_id"]) == row_id:
                 dump = "\n".join(f"{k} = {v}" for k, v in sorted(lobby["meta"].items())) or "(No metadata keys)"
@@ -621,4 +636,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
