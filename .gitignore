@@ -5,3 +5,7 @@ __pycache__/
 build/
 dist/
 *.spec
+
+config.json
+
+lobby_timers.json
